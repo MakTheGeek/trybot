@@ -437,6 +437,15 @@ chaque tick, donc le bot demandait une vente **toutes les 5 secondes, pour
 toujours**. Mesuré sur `SOOTS` : **34 ventes ratées** identiques, puis un journal
 illisible.
 
+Jupiter a une **deuxième** façon de dire la même chose, et c'est un piège : au lieu
+de `NO_ROUTES_FOUND` il répond un **HTTP 400** `{"error":"The token … is not
+tradable","errorCode":"TOKEN_NOT_TRADABLE"}` — mesuré le 12 novembre 2026 sur
+**11 positions papier d'affilée**. Les deux réponses veulent dire « il n'y a pas de
+vente à obtenir » ; avant correction, seule la première était reconnue, et un clic
+sur « Fermer » rendait un refus **vide** en laissant la position invendable pour
+toujours. Les deux sont désormais traitées par la même règle, sans rien assouplir :
+le papier se solde et porte son étiquette, le réel continue d'échouer franchement.
+
 La règle est maintenant explicite, et elle ne s'applique **qu'au papier** :
 
 | Étape | Comportement |
@@ -850,6 +859,7 @@ signé.
 | **La croix atteint bien le code** | le bouton vit **dans** une ligne `<tr data-select>` : le contrôle prouve d'abord le piège (les boutons « Fermer » et « TP/SL » sont bien à l'intérieur d'une ligne cliquable), puis que le délégué de clic teste `[data-close]` et `[data-tp]` **avant** `[data-select]` — l'ordre est ce qui fait marcher la chose |
 | **Une ouverte reste joignable** | instantané de test avec 70 clôturées **puis** 34 ouvertes : les 34 ouvertes sont présentes malgré le plafond, placées en tête, et le plafond ne rogne que l'historique ; sans position ouverte, le plafond garde son ancien comportement |
 | **Aucune route de vente** | 3 échecs « No routes found » d'une règle automatique : compteur écrit, position ouverte, **aucune** liquidation prématurée ; le 4<sup>e</sup> ferme la position, `exit_unpriced`, prix de sortie = dernier prix Dexscreener, produit calculé à ce prix, **une seule** ligne de journal, PnL figé sur un tick ultérieur |
+| **« Not tradable » (HTTP 400)** | le message mesuré de Jupiter est reconnu comme « aucune route » : un **seul** clic ferme la position, étiquetée non exécutable — la régression qui laissait un refus vide est testée |
 | **Un clic suffit** | même pool vide, mais via `close_position` (le clic) : la **première** demande ferme la position, `liquidation: unpriced`, une seule tentative comptée, et le journal dit « à votre demande » avec **le même prix** que celui écrit sur la position |
 | **Vente partielle sans route** | 25 % demandés sur un pool vide : refus explicite, position **ouverte et entière** (15 M de jetons), aucun compteur avancé, message qui dit de fermer la totalité |
 | **Panne passagère** | 6 échecs `HTTP 429` d'affilée : compteur **vide**, position ouverte, aucun prix inventé — seul « aucune route » compte ; le message dit que Jupiter n'a pas répondu et de réessayer, au lieu de laisser croire que le marché est vide |

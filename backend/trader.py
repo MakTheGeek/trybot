@@ -141,10 +141,18 @@ def is_no_route_error(exc: BaseException) -> bool:
     A 429, a timeout or a node error must never count towards the give-up: only
     a pool that pays nothing is a reason to stop asking. Matched on our own
     wording and Jupiter's, lower-cased, so the check survives message changes.
+
+    « Not tradable » belongs here too, and it was measured, not guessed: on a
+    drained pump.fun pool Jupiter answers **HTTP 400** with
+    ``{"errorCode":"TOKEN_NOT_TRADABLE"}`` instead of the ``NO_ROUTES_FOUND``
+    body it uses elsewhere. The two mean the same thing for a seller — there is
+    no sale to be had — and, before this, the click on such a position came back
+    with an empty refusal while the pool stayed unsellable for ever.
     """
     text = str(exc).lower()
     return ("no route" in text or "aucune route" in text
-            or "route de sortie" in text or "devis de vente vide" in text)
+            or "route de sortie" in text or "devis de vente vide" in text
+            or "not tradable" in text or "token_not_tradable" in text)
 
 
 # What a *temporary* refusal looks like. Kept next to the no-route test because

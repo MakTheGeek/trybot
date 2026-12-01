@@ -759,6 +759,36 @@ def section9() -> None:
                   "Fermez la totalité" in str(r.get("reason")),
                   str(r.get("reason"))[:110])
 
+            section("un token « not tradable » (Jupiter HTTP 400) est traité comme une route inexistante")
+            # Mesuré le 12/11/2026 sur 11 positions papier : Jupiter ne répond pas
+            # NO_ROUTES_FOUND mais un 400 TOKEN_NOT_TRADABLE, et le clic rendait
+            # un refus vide. C'est la même chose pour un vendeur : il n'y a pas de
+            # vente. Sans cette reconnaissance, ces positions restaient
+            # éternellement ouvertes et invendables.
+            async def _quote_not_tradable(**kw):
+                raise RuntimeError(
+                    'Jupiter HTTP 400: {"error":"The token BLXyy4wLZ2QhBovnBRYDW9RAZm7'
+                    'MC4SV8xjEZJTNpump is not tradable","errorCode":"TOKEN_NOT_TRADABLE"}'
+                )
+
+            check("le message mesuré est reconnu comme « aucune route »",
+                  trader_mod.is_no_route_error(RuntimeError(
+                      'Jupiter HTTP 400: {"error":"The token X is not tradable",'
+                      '"errorCode":"TOKEN_NOT_TRADABLE"}')) is True)
+            p_nt = _position(PAPER_ADDR, "NOTRAD", paper=True, pos_id="pos_notrad")
+            p_nt["current_price"] = 1.44e-6
+            store.positions = [p_nt]
+            engine._no_route.clear()
+            jupiter.quote = _quote_not_tradable
+            r = await bot_mod.bot.close_position("pos_notrad", 100.0)
+            nt = only(PAPER_ADDR)
+            check("un clic ferme la position, sans attendre quatre refus",
+                  r.get("ok") is True and nt.get("status") == "closed",
+                  f"ok={r.get('ok')} statut={nt.get('status')} raison={str(r.get('reason'))[:80]}")
+            check("elle est étiquetée « prix non exécutable »",
+                  nt.get("exit_unpriced") is True
+                  and nt.get("exit_price_source") == "dexscreener")
+
             section("le PnL d'une liquidation ne bouge plus")
             avant = copy.deepcopy(fin)
             store.positions = [fin]
