@@ -190,8 +190,8 @@ class Store:
 
     def recompute_stats(self) -> dict:
         with self._lock:
-            sniped = rejected = 0
-            paper_sniped = paper_rejected = 0
+            sniped = rejected = watching = 0
+            paper_sniped = paper_rejected = paper_watching = 0
             for call in self.calls:
                 is_paper = bool(call.get("paper"))
                 if call.get("decision") == "sniped":
@@ -199,6 +199,11 @@ class Store:
                         paper_sniped += 1
                     else:
                         sniped += 1
+                elif call.get("decision") == "watching":
+                    if is_paper:
+                        paper_watching += 1
+                    else:
+                        watching += 1
                 elif call.get("decision") == "rejected":
                     if is_paper:
                         paper_rejected += 1
@@ -208,12 +213,14 @@ class Store:
                 **self._bucket(False),
                 "sniped": sniped,
                 "rejected": rejected,
+                "watching": watching,
                 # A whole separate scoreboard, so a paper test can be read on its
                 # own without ever being taken for a real result.
                 "paper": {
                     **self._bucket(True),
                     "sniped": paper_sniped,
                     "rejected": paper_rejected,
+                    "watching": paper_watching,
                 },
             }
             _write(STATS_FILE, self.stats)

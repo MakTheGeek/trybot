@@ -69,6 +69,23 @@ function symLabel(sym) {
   return s.startsWith('$') ? s : '$' + s;
 }
 
+/* Three states, not two: a token whose only missing criterion is the dev's own
+ * position is neither bought nor rejected — it is under watch until he sells. */
+function decisionBadge(c, extra = '') {
+  const cls = extra ? extra + ' ' : '';
+  if (c.decision === 'watching') {
+    const armed = (c.watch || {}).armed;
+    const title = armed
+      ? 'Tous les critères passent sauf le dev, qui détient encore des tokens : achat dès qu\'il vend.'
+      : 'Le dev détient encore des tokens — surveillance non armée (' + ((c.watch || {}).reason || 'condition manquante') + ').';
+    return `<span class="${cls}badge badge--watch" title="${title}">${armed ? 'Attente dev' : 'Dev'}</span>`;
+  }
+  if (c.decision === 'sniped') {
+    return `<span class="${cls}badge badge--sniped">Sniped</span>`;
+  }
+  return `<span class="${cls}badge badge--rejected">Rejected</span>`;
+}
+
 function shortAddr(a) {
   if (!a) return '—';
   const s = String(a);
@@ -662,13 +679,14 @@ function renderActivity() {
   const body = document.getElementById('activity-body');
   body.innerHTML = (state.calls || []).slice(0, 6).map(c => {
     const sniped = c.decision === 'sniped';
+    const waiting = c.decision === 'watching';
     const detail = sniped
       ? `MC: ${fmtUsd(c.market_cap)} | Top10: ${(c.top10_pct || 0).toFixed(1)}% | Âge: ${(c.age_minutes || 0).toFixed(0)}m${c.pnl_percent !== undefined ? ' | PnL: ' + fmtPct(c.pnl_percent) : ''}`
-      : (c.reasons && c.reasons[0] ? c.reasons[0] : 'critères non remplis');
+      : (waiting ? '⏳ ' : '') + (c.reasons && c.reasons[0] ? c.reasons[0] : 'critères non remplis');
     return `<tr data-select="${c.address}">
       <td class="num" style="color:var(--muted)">${clockTimeS(c.ts)}</td>
       <td><div class="token-cell">${coinHtml(c.symbol, c.logo)}<div class="token-name">${symLabel(c.symbol)}</div></div></td>
-      <td><span class="badge ${sniped ? 'badge--sniped' : 'badge--rejected'}">${sniped ? 'Sniped' : 'Rejected'}</span></td>
+      <td>${decisionBadge(c)}</td>
       <td style="color:var(--muted);max-width:340px;overflow:hidden;text-overflow:ellipsis">${detail}</td>
     </tr>`;
   }).join('');
@@ -677,14 +695,13 @@ function renderActivity() {
 function renderCalls() {
   const feed = document.getElementById('calls-feed');
   feed.innerHTML = (state.calls || []).slice(0, 22).map(c => {
-    const sniped = c.decision === 'sniped';
     const sel = c.address === state.selected ? ' selected' : '';
     return `<div class="call${sel}" data-select="${c.address}">
       ${coinHtml(c.symbol, c.logo)}
       <div class="call-main">
         <div class="call-top">
           <span class="call-sym">${symLabel(c.symbol)}</span>
-          <span class="call-badge badge ${sniped ? 'badge--sniped' : 'badge--rejected'}">${sniped ? 'Sniped' : 'Rejected'}</span>
+          ${decisionBadge(c, 'call-badge')}
           <span class="call-time">${clockTime(c.ts)}</span>
         </div>
         <div class="call-addr">${shortAddr(c.address)}</div>
@@ -934,6 +951,8 @@ const FIELD_GROUPS = {
     ['max_social_dup', 'Duplication sociale max', 'number', { step: 1 }],
     ['require_kol', 'Exiger des KOLs', 'bool'],
     ['require_smart_wallet', 'Exiger des smart wallets', 'bool'],
+    ['require_dev_sold', "N'acheter que si le dev a vendu", 'bool'],
+    ['dev_wait_minutes', 'Attente max de la vente du dev (min)', 'number', { step: 1 }],
     ['alert_prefilter', "Pré-filtre sur le message d'alerte", 'bool'],
   ],
   system: [

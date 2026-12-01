@@ -125,6 +125,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "max_social_dup": 25,          # reject if the social handle is reused by >N tokens
     "require_kol": True,
     "require_smart_wallet": True,
+    # Buy only once the creator ("dev") has sold out. When the dev still holds
+    # at call time the token is not rejected: it is watched until he sells, then
+    # re-analysed and bought the moment it happens (see backend/devwatch.py).
+    "require_dev_sold": False,
+    "dev_wait_minutes": 10.0,      # give up watching after this long
     "alert_prefilter": True,       # cheap rejection from the alert's own numbers
     # --- Realtime price tracking -------------------------------------------
     "price_poll_seconds": 5.0,     # exit-rule cadence (fed by the live quotes)
@@ -161,6 +166,7 @@ NUMERIC_RANGES: dict[str, tuple[float, float]] = {
     "max_age_minutes": (0.0, 100_000.0),
     "max_top10_percent": (0.0, 100.0),
     "max_social_dup": (0.0, 1e9),
+    "dev_wait_minutes": (0.5, 240.0),
     "price_poll_seconds": (1.0, 600.0),
     "price_feed_seconds": (0.5, 60.0),
     "price_feed_calls": (0.0, 20.0),

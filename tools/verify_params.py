@@ -176,6 +176,8 @@ ALTERNATES: dict[str, object] = {
     "max_social_dup": 9,
     "require_kol": False,
     "require_smart_wallet": False,
+    "require_dev_sold": True,
+    "dev_wait_minutes": 4.5,
     "alert_prefilter": False,
     "price_poll_seconds": 3.0,
     "price_feed_enabled": False,
@@ -672,15 +674,40 @@ async def main() -> None:
           "require_website": True,
           "require_social": True, "require_description": False,
           "require_social_engagement": True, "max_social_dup": 25,
-          "require_kol": True, "require_smart_wallet": True}
+          "require_kol": True, "require_smart_wallet": True,
+          "require_dev_sold": False}
     base = await run_analyze(settings=ON)
-    check("un token conforme aux 4 règles est retenu", base["decision"] == "sniped",
+    check("un token conforme aux règles est retenu", base["decision"] == "sniped",
           f"décision={base['decision']} échecs={base['failed_ids']}")
-    check("le rapport porte bien les 10 critères + les frais",
+    check("le rapport porte bien les 11 critères + les frais",
           {c["id"] for c in base["checks"]} >=
           {"top10", "mc_vs_volume", "buyers", "links", "social_engagement", "kol",
-           "smart", "market_cap", "age", "fees"} and len(base["checks"]) == 10,
+           "smart", "dev_sold", "market_cap", "age", "fees"} and len(base["checks"]) == 11,
           f"{len(base['checks'])} critères : {sorted(c['id'] for c in base['checks'])}")
+
+    section("Dev a vendu (require_dev_sold)")
+    closed = copy.deepcopy(BASE_INFO)
+    closed["dev"] = {"creator_address": "Dev" + "1" * 40,
+                     "creator_token_status": "creator_close",
+                     "creator_token_balance": "0"}
+    r = await run_analyze(info=closed, settings={**ON, "require_dev_sold": True})
+    check("dev soldé (creator_close, solde 0) + filtre actif -> retenu",
+          r["decision"] == "sniped", f"échecs={r['failed_ids']}")
+    r = await run_analyze(settings={**ON, "require_dev_sold": True})
+    check("dev détenteur + filtre actif -> en attente, ni acheté ni rejeté",
+          r["decision"] == "watching" and r["failed_ids"] == ["dev_sold"],
+          f"décision={r['decision']} échecs={r['failed_ids']}")
+    check("l'état du dev est alors décrit sans invention",
+          "non fourni" in (r["reasons"][0] if r["reasons"] else ""),
+          r["reasons"][0] if r["reasons"] else "")
+    r = await run_analyze(settings={**ON, "require_dev_sold": False})
+    check("filtre désactivé -> le dev détenteur n'empêche plus l'achat",
+          r["decision"] == "sniped")
+    check("le critère reste affiché même désactivé (traçabilité)",
+          verdict(r, "dev_sold") is True)
+    r = await run_analyze(info=closed, settings={**ON, "require_dev_sold": False})
+    check("dev soldé + filtre désactivé -> retenu, et le critère passe aussi",
+          r["decision"] == "sniped" and verdict(r, "dev_sold") is True)
 
     section("Concentration du top 10 (max_top10_percent)")
     hi = copy.deepcopy(BASE_INFO); hi["stat"]["top_10_holder_rate"] = 0.45

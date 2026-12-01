@@ -295,6 +295,8 @@ svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-l
 }
 .badge--sniped{background:var(--green-soft);color:var(--green);border:1px solid rgba(35,227,107,.25)}
 .badge--rejected{background:var(--red-soft);color:var(--red);border:1px solid rgba(255,83,100,.25)}
+/* En attente de la vente du dev : ni achat, ni rejet — un troisième état. */
+.badge--watch{background:rgba(168,130,255,.14);color:#b79bff;border:1px solid rgba(168,130,255,.3)}
 .badge--open{background:rgba(56,189,248,.12);color:var(--blue);border:1px solid rgba(56,189,248,.25)}
 .badge--closed{background:#161d29;color:var(--muted);border:1px solid var(--border)}
 /* Un résultat qui contredit le nom de la règle (ex. take_profit soldé en perte) */

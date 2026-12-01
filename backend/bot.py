@@ -14,6 +14,7 @@ from . import alertfilter
 from . import config
 from .analyzer import analyze
 from .clock import clock
+from .devwatch import dev_watch
 from .dexscreener import dexscreener
 from .gmgn import GMGNError, GMGNRateLimited, gmgn
 from .pricefeed import price_feed
@@ -90,6 +91,13 @@ class Bot:
         # the manager's exits, the dashboard and the live chart.
         price_feed.start()
 
+        # 3a-bis) « n'acheter que si le dev a vendu » : the tokens waiting for
+        # their creator to sell, re-read until he does.
+        dev_watch.on_ready = self._dev_sold
+        dev_watch.on_give_up = self._dev_give_up
+        dev_watch.start()
+        self._restore_dev_watch()
+
         # 3b) any token held without a position record (a swap whose bookkeeping
         # failed) must be adopted, not abandoned: background, never blocks start.
         self._tasks.append(asyncio.create_task(self._adopt_orphans_later()))
@@ -115,6 +123,7 @@ class Bot:
                       level="warn", action="recover")
 
     async def stop(self) -> None:
+        await dev_watch.stop()
         await trader.stop()
         await price_feed.stop()
         if self.listener:
@@ -264,7 +273,7 @@ class Bot:
             if verdict["reject"]:
                 return self._record_prefilter(job, verdict)
 
-        call_id = "call_" + uuid.uuid4().hex[:10]
+        call_id = job.get("call_id") or "call_" + uuid.uuid4().hex[:10]
         store.log(f"Analyse GMGN de {address[:8]}…", level="info", token=address, action="analyze")
         try:
             report = await analyze(
@@ -309,6 +318,15 @@ class Bot:
         deja = None
         if settings.get("snipe_once_per_token", True):
             deja = store.find_position_by_address(address)
+
+        # « N'acheter que si le dev a vendu » : le dev détient encore, mais tout
+        # le reste passe. Ce n'est pas un rejet — le token reste sous
+        # surveillance et sera acheté à la seconde où il vend.
+        watching = report.get("decision") == "watching"
+        if watching:
+            self._arm_dev_watch(report, manual=manual, paper=paper, deja=deja,
+                               settings=settings)
+
         will_trade = (
             report.get("decision") == "sniped"
             and (settings.get("live_trading", True) or paper)
@@ -317,7 +335,22 @@ class Bot:
             and deja is None
         )
 
-        if report.get("decision") == "sniped" and deja is not None:
+        if watching:
+            watch = report.get("watch") or {}
+            if watch.get("armed"):
+                store.log(
+                    f"⏳ {report.get('symbol')} — tous les critères passent sauf le dev, "
+                    f"qui détient encore {report.get('dev_hold_rate_pct', 0):.2f} % ; "
+                    f"achat dès qu'il vendra (surveillance {watch.get('minutes', 0):g} min)",
+                    level="info", token=address, action="dev_watch",
+                )
+            else:
+                store.log(
+                    f"⏳ {report.get('symbol')} — dev encore détenteur ; surveillance non armée "
+                    f"({watch.get('reason') or 'condition manquante'})",
+                    level="info", token=address, action="dev_watch",
+                )
+        elif report.get("decision") == "sniped" and deja is not None:
             # The criteria passed, but this contract has already been bought once.
             store.log(
                 f"⏭️ {report.get('symbol')} déjà traité "
@@ -365,10 +398,143 @@ class Bot:
                 why = "Trading réel désactivé dans les paramètres."
             report["execution"] = {"executed": False, "paper": paper, "reason": why}
 
-        store.add_call(report)
+        # A dev-watch hand-off runs the *same* call record again: the entry that
+        # said "waiting for the dev" becomes the one that says "bought" (or
+        # "rejected by then") instead of a second, confusing row for one token.
+        replaced = None
+        if job.get("call_id"):
+            replaced = store.update_call(call_id, report)
+            if replaced:
+                store.broadcast({"type": "call", "call": replaced})
+        if replaced is None:
+            store.add_call(report)
         store.recompute_stats()
         store.broadcast({"type": "status"})
         return report
+
+    # ------------------------------------------------------------- dev watch
+    def _arm_dev_watch(self, report: dict, *, manual: bool, paper: bool,
+                       deja: dict | None, settings: dict) -> dict:
+        """Arm the « wait for the dev » watch, or explain why it is not armed.
+
+        Watching only makes sense if a buy could actually follow: with the
+        automatic sniper off (and no manual click), or with real trading off in
+        real mode, the token is still shown as waiting but nothing is armed —
+        an armed watch that cannot buy would be a lie in the journal.
+        """
+        minutes = float(settings.get("dev_wait_minutes", 10.0) or 10.0)
+        if deja is not None:
+            why = "token déjà traité — un seul achat par token"
+        elif not (manual or settings.get("auto_snipe")):
+            why = "sniper automatique désactivé"
+        elif not (paper or settings.get("live_trading", True)):
+            why = "trading réel désactivé"
+        else:
+            why = ""
+        if why:
+            report["watch"] = {"armed": False, "minutes": round(minutes, 2), "reason": why}
+            return report["watch"]
+        item = dev_watch.arm(report, call_id=report.get("id", ""), minutes=minutes)
+        report["watch"] = {
+            "armed": True,
+            "minutes": round(minutes, 2),
+            "until": int(item.get("until") or 0),
+            "call_id": item.get("call_id", ""),
+            "paper": paper,
+        }
+        return report["watch"]
+
+    async def _dev_sold(self, address: str, item: dict) -> None:
+        """The creator has sold: replay the call, all criteria re-checked."""
+        symbol = item.get("symbol") or address[:8]
+        store.log(
+            f"🎯 {symbol} — le dev a vendu : ré-analyse immédiate, "
+            "achat si tout passe encore",
+            level="success", token=address, action="dev_watch",
+        )
+        job = {
+            "address": address,
+            "message": item.get("message") or "(attente de la vente du dev)",
+            "channel": item.get("channel") or "",
+            "source": "dev_watch",
+            "attempts": 0,
+            "ts": time.time(),
+            "call_id": item.get("call_id") or "",
+        }
+        try:
+            await self._process(job)
+        except GMGNRateLimited:
+            # The gate is saturated right now; the worker retries with its own
+            # backoff instead of losing a trade the dev has just unlocked.
+            store.log(
+                f"GMGN limité au moment de la vente du dev — {symbol} remis dans la file",
+                level="warn", token=address, action="rate_limit",
+            )
+            try:
+                await self.queue.put(job)
+            except asyncio.QueueFull:
+                store.log(f"File pleine — {symbol} abandonné après la vente du dev",
+                          level="error", token=address, action="rate_limit")
+
+    async def _dev_give_up(self, address: str, item: dict, reason: str) -> None:
+        """The deadline or repeated errors end the watch; say it in the call."""
+        symbol = item.get("symbol") or address[:8]
+        minutes = float(item.get("minutes") or 0)
+        store.log(
+            f"⌛ {symbol} — dev toujours détenteur après {minutes:g} min ({reason}) ; "
+            "surveillance abandonnée",
+            level="warn", token=address, action="dev_watch",
+        )
+        call_id = item.get("call_id") or ""
+        if not call_id:
+            return
+        store.update_call(call_id, {
+            "decision": "rejected",
+            "reasons": [f"dev n'a pas vendu (surveillance {minutes:g} min) — {reason}"],
+            "failed_ids": ["dev_sold"],
+            "watch": {"armed": False, "minutes": round(minutes, 2),
+                      "reason": reason, "expired": True},
+        })
+        store.broadcast({"type": "status"})
+
+    def _restore_dev_watch(self) -> None:
+        """Re-arm the watches a restart interrupted.
+
+        The call journal is the source of truth: a call still marked
+        ``watching`` and armed keeps its original deadline, so a restart does not
+        silently drop a token the user is waiting on — and does not extend the
+        wait either.
+        """
+        now = time.time()
+        for call in list(store.calls):
+            if call.get("decision") != "watching":
+                continue
+            watch = call.get("watch") or {}
+            if not watch.get("armed"):
+                continue
+            address = call.get("address") or ""
+            if not address:
+                continue
+            if config.get("snipe_once_per_token", True) and \
+                    store.find_position_by_address(address) is not None:
+                continue
+            until = float(watch.get("until") or 0)
+            if until and now >= until:
+                store.update_call(call.get("id", ""), {
+                    "decision": "rejected",
+                    "reasons": ["dev n'a pas vendu — surveillance expirée pendant l'arrêt"],
+                    "failed_ids": ["dev_sold"],
+                    "watch": {**watch, "armed": False, "expired": True},
+                })
+                continue
+            minutes = max((until - now) / 60.0, 0.5) if until else 10.0
+            dev_watch.arm(call, call_id=call.get("id", ""), minutes=minutes)
+        if dev_watch.count():
+            store.log(
+                f"{dev_watch.count()} token(s) toujours en attente de la vente du dev "
+                "(surveillance reprise après redémarrage)",
+                level="info", action="dev_watch",
+            )
 
     # ------------------------------------------------------------- manual ops
     async def force_snipe(self, address: str) -> dict:

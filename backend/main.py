@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from . import config, fees, secrets, solana_rpc
 from .bot import bot
 from .clock import clock
+from .devwatch import dev_watch
 from .dexscreener import dexscreener
 from .gmgn import CHAIN, gmgn
 from .paths import FRONTEND_DIR, SECRETS_FILE
@@ -137,6 +138,10 @@ async def api_state():
     # The mode, stated by the server rather than inferred by the browser from two
     # booleans: the dashboard switch and the paper banner must name the same mode.
     snap["mode"] = config.mode_state(settings)
+    # Tokens waiting for their creator to sell, with the deadline of each watch:
+    # the dashboard must be able to show a wait that is running, not just its
+    # side effect in the journal.
+    snap["dev_watch"] = dev_watch.snapshot()
     return snap
 
 

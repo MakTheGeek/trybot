@@ -11,6 +11,7 @@ from typing import Any
 
 from . import config, fees
 from .clock import clock
+from .devwatch import dev_sold as dev_has_sold
 from .dexscreener import dexscreener
 from .gmgn import CHAIN, gmgn
 
@@ -22,6 +23,22 @@ def _f(value: Any, default: float = 0.0) -> float:
         return float(value)
     except (TypeError, ValueError):
         return default
+
+
+def decide(failed_ids: list[str], settings: dict) -> str:
+    """The single place where a failed check turns into a decision.
+
+    ``watching`` exists for exactly one reason: « n'acheter que si le dev a
+    vendu » must not throw a token away just because the creator was still
+    holding when the call landed. When that — and only that — is missing, the
+    token is waited on instead of rejected; anything else that fails (age, size,
+    concentration, fees, honeypot) makes waiting pointless.
+    """
+    if not failed_ids:
+        return "sniped"
+    if failed_ids == ["dev_sold"] and bool(settings.get("require_dev_sold")):
+        return "watching"
+    return "rejected"
 
 
 def _socials(link: dict) -> list[str]:
@@ -121,6 +138,19 @@ async def analyze(address: str, *, source: str = "telegram", message: str = "", 
     rug_ratio = _f(info.get("rug_ratio")) or _f(stat.get("rug_ratio"))
     is_honeypot = 0.0
 
+    # ---- the creator's own position ---------------------------------------
+    # GMGN publishes the creator's balance and a status: `creator_hold` while he
+    # still owns tokens, `creator_close` once he has sold out. The rule itself
+    # lives in backend/devwatch.py — the watcher and the analysis must never
+    # disagree on what "the dev has sold" means.
+    dev_status = str(dev.get("creator_token_status") or "").strip()
+    dev_balance = _f(dev.get("creator_token_balance"))
+    dev_hold_rate = _f(stat.get("creator_hold_rate"))
+    if dev_hold_rate > 1.0:
+        dev_hold_rate = dev_hold_rate / 100.0
+    dev_sold = dev_has_sold(info)
+    dev_known = dev_status in ("creator_close", "creator_hold")
+
     # -------------------------------------------------------------- checks
     checks: list[dict] = []
 
@@ -216,6 +246,22 @@ async def analyze(address: str, *, source: str = "telegram", message: str = "", 
         settings["max_age_minutes"],
     ))
 
+    if dev_sold:
+        dev_detail = "dev soldé (creator_close, 0 token)"
+    elif dev_known:
+        dev_detail = (f"dev détient {dev_balance:,.0f} token(s) "
+                      f"({dev_hold_rate * 100:.2f} % de l'offre)")
+    else:
+        dev_detail = "état du dev non fourni par GMGN (non prouvé)"
+    checks.append(_check(
+        "dev_sold",
+        "Dev a vendu (0 token)",
+        dev_sold if settings["require_dev_sold"] else True,
+        dev_detail,
+        round(dev_hold_rate * 100, 2),
+        0,
+    ))
+
     # Fees are a fixed SOL cost, not a share: on a small trade they can exceed
     # anything the trade can make back. Measured on this bot's own round trips
     # (on-chain, per transaction): 2,35 % to 15,58 % of a 0,001 SOL trade, median
@@ -223,11 +269,12 @@ async def analyze(address: str, *, source: str = "telegram", message: str = "", 
     checks.append(fees.fee_check(settings))
 
     failed = [c for c in checks if not c["passed"]]
-    decision = "rejected" if failed else "sniped"
+    decision = decide([c["id"] for c in failed], settings)
 
     # Honeypot is the last gate and the only reason to pay a second GMGN
-    # request: on a token we would otherwise buy we never skip that check.
-    if decision == "sniped" and not security:
+    # request: on a token we would otherwise buy — or wait for — we never skip
+    # that check.
+    if decision in ("sniped", "watching") and not security:
         security = await gmgn.token_security(address, chain=CHAIN)
     is_honeypot = _f(security.get("is_honeypot"))
     if is_honeypot:
@@ -277,6 +324,10 @@ async def analyze(address: str, *, source: str = "telegram", message: str = "", 
         "has_website": bool(website),
         "has_social": bool(socials),
         "creator": dev.get("creator_address") or info.get("creator") or "",
+        "dev_status": dev_status,
+        "dev_balance": dev_balance,
+        "dev_hold_rate_pct": round(dev_hold_rate * 100, 3),
+        "dev_sold": dev_sold,
         "launchpad": info.get("launchpad_platform") or info.get("launchpad") or "",
         "is_honeypot": bool(is_honeypot),
         "price_window": window,

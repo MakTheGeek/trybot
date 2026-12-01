@@ -163,11 +163,29 @@ Un token est **acheté** uniquement si **tous** les critères passent :
 | Engagement social réel | pas de handles dupliqués en masse | `require_social_engagement`, `max_social_dup` |
 | KOLs | `> 0` | `require_kol` |
 | Smart wallets | `> 0` | `require_smart_wallet` |
+| **Dev a vendu** | le créateur ne détient **plus rien** (`creator_close` + solde `0`) | `require_dev_sold` |
 | MarketCap **ATH** max | le token n'a **jamais** dépassé `40 000 $` (ATH market cap) | `max_market_cap` |
 | Âge max | `≤ 15 min` | `max_age_minutes` |
 | **Coût des frais** | l'aller-retour (base ×3 + priority ×2) coûte **≤ 3 %** du trade | `max_fee_percent` |
 
 Tout critère violé ⇒ **rejet** (avec la raison exacte affichée dans le journal).
+
+> **« Acheter aussitôt que le dev aura vendu »** (`require_dev_sold`) est le seul
+> critère qui **n'est pas** un simple rejet. Quand le créateur détient encore des
+> tokens au moment du call et que **tout le reste passe**, le token n'est ni
+> acheté ni jeté : il passe en `Attente dev` (badge violet), et le bot relit le
+> token sur GMGN **une fois toutes les 5 s** pour voir la vente. Dès que GMGN
+> rapporte `creator_close` **et** un solde nul, le call est rejoué — les autres
+> critères sont **revérifiés à cet instant** (l'âge, le market cap ou la
+> concentration ont pu bouger) — puis acheté avec toutes les gardes habituelles
+> (mode papier/réel, sniper auto, positions max, un seul achat par token).
+> La surveillance s'arrête au bout de `dev_wait_minutes` (10 min par défaut) ou
+> après 5 lectures GMGN en échec ; un rate limit, lui, ne l'abandonne pas. Une
+> lecture de plus par token par tour passe par la même file GMGN que le reste,
+> donc elle ne peut pas faire bannir l'IP. Si le dev vend alors qu'un autre
+> critère ne passe plus (token devenu trop vieux, trop gros…), **rien n'est
+> acheté** et le journal dit lequel. `tools/verify_devwatch.py` (87 vérifications)
+> prouve chaque étape.
 
 > **Coût des frais** : les frais sont un montant **fixe** en SOL, pas un
 > pourcentage — leur poids grandit donc quand le trade rétrécit. Mesuré sur les
@@ -784,6 +802,32 @@ manque : rien ne garantissait qu'un même contrat ne serait pas racheté plus ta
 | **L'écran** | `shortAddr` distingue les quatre contrats réels du test ; les deux tableaux portent l'adresse complète en infobulle ; une position fermée s'affiche `Fermée · <raison>` avec son prix de sortie |
 | **Hermétisme** | `state._write` est remplacé par un compteur : les écritures sont bien traversées (le test n'est pas vide) et **aucun octet** ne part sur le disque ; `data/settings.json` est inchangé |
 
+### Vérification de « acheter aussitôt que le dev a vendu »
+
+```powershell
+.\venv\Scripts\python.exe tools\verify_devwatch.py
+```
+
+| Ce qui est prouvé | Comment |
+| --- | --- |
+| **La lecture** | `creator_close` **et** solde nul ⇒ vendu ; `creator_close` avec un solde encore positif, `creator_hold`, un statut vide (des lancements frais n'en ont pas) ou un champ absent ⇒ **pas vendu** — aucun achat ne peut partir sur une donnée incomplète |
+| **La décision** | le dev seul manquant ⇒ `watching` ; le dev + l'âge (ou tout autre critère) ⇒ `rejected` ; filtre désactivé ⇒ le critère passe toujours |
+| **Une seule définition** | l'analyse importe `dev_sold` depuis `devwatch`, donc le filtre et la surveillance ne peuvent pas diverger |
+| **Une lecture par tour** | trois tours = trois lectures, chacune en `ttl=0` (jamais une valeur en cache, qui retarderait la vente) |
+| **Jamais deux achats** | l'élément est **retiré avant** le rappel : le tour suivant ne peut pas racheter, et un rappel lent ne se double pas |
+| **Rate limit** | un 429 laisse la surveillance armée et n'incrémente pas le compteur d'erreurs ; 5 erreurs réelles d'affilée abandonnent, comme le délai dépassé |
+| **Armement** | armé en papier comme en réel quand `auto_snipe` (ou un clic manuel) le permet ; **non armé** si le token est déjà traité, si le sniper auto est coupé ou si le trading réel est désactivé — avec la raison écrite dans le call |
+| **Le call est mis à jour** | la vente rejoue **le même** call (pas de seconde ligne) : `watching` → `sniped` avec achat, ou → `rejected` si un autre critère a cassé entre-temps |
+| **429 à la vente** | le call est remis dans la file au lieu d'être perdu, avec son identifiant d'origine |
+| **Abandon** | le call passe en `rejected`, porte `watch.expired` et nomme le délai |
+| **Redémarrage** | une attente encore valide est réarmée **avec son délai d'origine** ; une attente expirée pendant l'arrêt est close ; un token déjà acheté n'est pas réarmé |
+| **Paramètres** | `require_dev_sold` par défaut `false` ; `dev_wait_minutes` borné (0,5–240) : 0,1 · 0 · 500 · −5 refusés |
+| **L'écran** | les deux champs sont dans les critères, un troisième badge existe (`Attente dev` / `Dev`), et `/api/state` publie la liste des attentes |
+
+Hermétisme : GMGN est un script de réponses, `trader.buy` un espion, `state._write`
+un compteur ; `data/settings.json` ressort identique octet pour octet et rien n'est
+signé.
+
 ### Vérification de la fermeture manuelle
 
 ```powershell
@@ -872,6 +916,11 @@ tools/
   verify_clock.py       Correction d'horloge : décalage appliqué à l'horodatage,
                         et ce que `gmgn-cli` lit vraiment dans son propre `.env`
                         (une valeur périmée y prime) — 24 vérifications
+  verify_devwatch.py    « Acheter aussitôt que le dev a vendu » : lecture du statut
+                        du créateur, décision « en attente », surveillance (une
+                        lecture par tour, jamais deux achats, 429 qui n'abandonne
+                        pas), achat qui repasse toutes les gardes, reprise après
+                        redémarrage — 87 vérifications, rien signé ni écrit
 frontend/
   index.html / styles.css / app.js   Dashboard
 data/                   settings.json, positions.json, calls.json, logs.json, session
